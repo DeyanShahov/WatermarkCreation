@@ -36,7 +36,7 @@ export const handler = async (event) => {
     };
   }
 
-  const { action, categoryId, input, prompt, model } = body;
+  const { action, categoryId, input, prompt, model, categoryName, categoryAddress, steps } = body;
 
   // Validate action
   const validActions = ['validate-address', 'analyze-image', 'extract-metadata', 'verify-content'];
@@ -78,33 +78,64 @@ export const handler = async (event) => {
   try {
     // Build system prompt based on action and category
     let systemPrompt;
-    
+    let messages;
+
     if (action === 'validate-address') {
       systemPrompt = buildAddressPrompt(categoryId);
+      messages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: input }
+      ];
     } else if (action === 'analyze-image') {
-      systemPrompt = buildImageAnalysisPrompt(categoryId);
+      // Vision analysis: input is base64 image, need full prompt with steps
+      systemPrompt = prompt?.trim() || buildVisionSystemPrompt(categoryId);
+      
+      // Build user content with image + category info + steps
+      const stepsText = steps && steps.length > 0
+        ? steps.map(s => `- id:"${s.id}", name:"${s.name}", description:"${s.description || '(няма описание)'}"`).join('\n')
+        : '(няма дефинирани стъпки)';
+      
+      const userText = `Категория: "${categoryName || 'неизвестна'}"
+categoryAddress: "${categoryAddress || 'не е зададен'}"
+Стъпки:
+${stepsText}`;
+      
+      messages = [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: [
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${input}` } },
+            { type: 'text', text: userText }
+          ]
+        }
+      ];
     } else if (action === 'extract-metadata') {
       systemPrompt = buildMetadataExtractionPrompt(categoryId);
+      messages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: input }
+      ];
     } else if (action === 'verify-content') {
       systemPrompt = buildContentVerificationPrompt(categoryId);
+      messages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: input }
+      ];
     }
 
-    // If custom prompt provided, use it (overrides default)
-    if (prompt && typeof prompt === 'string' && prompt.trim().length > 0) {
-      systemPrompt = prompt.trim();
+    // If custom prompt provided for non-vision actions, use it (overrides default)
+    if (prompt && typeof prompt === 'string' && prompt.trim().length > 0 && action !== 'analyze-image') {
+      messages[0].content = prompt.trim();
     }
 
     // Build request payload
-    const messages = [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: input }
-    ];
-
     const payload = {
       model: useModel,
       messages,
-      temperature: 0,
-      max_tokens: 500
+      temperature: action === 'analyze-image' ? 0.1 : 0,
+      max_tokens: action === 'analyze-image' ? 2048 : 500,
+      response_format: action === 'analyze-image' ? { type: 'json_object' } : undefined
     };
 
     // Call AI API (use the resolved endpoint, not the raw default)
@@ -235,4 +266,29 @@ Return JSON:
 }
 
 Be specific about what you see and whether it matches the expected category.`;
+}
+
+// Vision system prompt (same as browser side for consistency)
+function buildVisionSystemPrompt(categoryId) {
+  return `Ти си AI анализатор на снимки за документация на аварии/ремонти.
+За даденото изображение върни СТРИКТЕН JSON (без markdown, без обяснения извън JSON):
+
+1) WATERMARK: Извлечи водния знак (ако има). Запази суровия оригинален текст.
+   Нормализирай: date → "YYYY-MM-DD", time → "HH:MM" (поддържай немски формати
+   като DD.MM.YYYY, DD.MM.YY HH:MM:SS и др.). Извлечи city и address.
+   Ако няма воден знак → present:false.
+
+2) CONTENT: Опиши сцената КРАТКО на БЪЛГАРСКИ. Изброи откритите елементи
+   (изкоп, скъсан кабел, наранена тръба, свързани елементи...).
+
+3) STEP MATCHES: За всяка стъпка от списъка сравни съдържанието с нейното
+   "description" (очаквано съдържание). Върни verdict: "match"|"partial"|"no-match",
+   confidence 0-100, matched[] (кое точно съвпада), missing[] (кое липсва), reason (кратко,
+   на български). Бъди строг: "скъсан кабел" НЕ е "свързан кабел".
+
+4) ADDRESS CHECK: Сравни адреса от водния знак с categoryAddress. Разпознай
+   един и същ адрес в различни формати/езици (Hauptstr.=Hauptstraße). Върни
+   verdict: "same"|"different"|"unknown" + note.
+
+Съдържанието е ВОДЕЩО. Адресът и времето са допълнителни проверки.`;
 }

@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "canvas": "^3.2.3",
     "qrcode-generator": "^1.4.4"
   },
   "devDependencies": {

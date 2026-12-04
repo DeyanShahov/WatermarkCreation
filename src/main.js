@@ -449,11 +449,174 @@ async function handleProcessCategoryFromStep() {
       ui.showToast('Обработката е отменена', { type: 'info' });
     }
   });
-}
+  }
 
-/**
- * Save enrichment configuration to category.
- */
+  /* ------------------------------------------------------------------ AI Sorting (Phase 4) */
+
+  /**
+   * Handle AI sorting of photos in gallery.
+   * Opens AI sort modal, runs vision analysis, assigns photos to steps.
+   */
+  async function handleAiSort() {
+    const { categories, photos } = getState();
+
+    console.log('🔵 [handleAiSort] === START ===');
+    console.log('🔵 [handleAiSort] photos count:', photos?.length || 0);
+    console.log('🔵 [handleAiSort] categories count:', categories?.length || 0);
+
+    if (!photos || photos.length === 0) {
+      ui.showToast('Няма заредени снимки в галерията.', { type: 'warn' });
+      return;
+    }
+
+    if (!categories || categories.length === 0) {
+      ui.showToast('Няма създадени категории. Моля, първо създайте категория със стъпки.', { type: 'warn' });
+      return;
+    }
+
+    // Filter categories that have steps with descriptions
+    const validCategories = categories.filter(cat => 
+      cat.steps && cat.steps.length > 0 && 
+      cat.steps.some(s => s.description && s.description.trim())
+    );
+
+    if (validCategories.length === 0) {
+      ui.showToast('Няма категории със стъпки, които имат попълнено „Описание“. AI няма с какво да сравни.', { type: 'error' });
+      return;
+    }
+
+    // Show AI sort modal
+    ui.showAiSortModal({
+      categories: validCategories,
+      onStart: async (settings) => {
+        const { categoryId, endpoint, model, apiKey, threshold, forceReanalyze } = settings;
+      
+        const category = validCategories.find(c => c.id === categoryId);
+        if (!category) {
+          ui.showToast('Категорията не е намерена.', { type: 'error' });
+          return;
+        }
+
+        // Save AI settings if provided
+        if (endpoint || model || apiKey) {
+          const { saveAISettings } = await import('./core/ai.js');
+          await saveAISettings(categoryId, { endpoint, model, apiKey });
+        }
+
+        // Save confidence threshold if changed
+        if (threshold !== undefined) {
+          const { setConfidenceThreshold } = await import('./core/ai-sorter.js');
+          await setConfidenceThreshold(threshold, categoryId);
+        }
+
+        // Get all photos (not just selected)
+        const allPhotos = getState().photos || [];
+        if (allPhotos.length === 0) {
+          ui.showToast('Няма снимки за анализ.', { type: 'warn' });
+          return;
+        }
+
+        // Create throttle instance
+        const { GroqTokenThrottle } = await import('./core/ai-vision.js');
+        const throttle = new GroqTokenThrottle({
+          tpm: 8000,
+          rpm: 30,
+          rpd: 1000,
+          tokensPerImage: 2048,
+          baseTextTokens: 500,
+          batchSize: 1
+        });
+
+        // Show process modal for progress
+        ui.showProcessModal();
+        setState({ isProcessing: true });
+
+        // Import the batch processing function
+        const { processCategoryPhotosWithAI } = await import('./core/ai-sorter.js');
+
+        try {
+          const result = await processCategoryPhotosWithAI({
+            category,
+            photos: allPhotos,
+            throttle,
+            onProgress: (current, total, photoId, statusInfo) => {
+              // Update process modal
+              let statusText = '';
+              switch (statusInfo?.status) {
+                case 'checking-cache': statusText = `Проверка на кеш… (${current}/${total})`; break;
+                case 'cache-hit': statusText = `Кеш попадение: ${photoId} (${current}/${total})`; break;
+                case 'downscaling': statusText = `Намаляване на ${photoId}… (${current}/${total})`; break;
+                case 'reading-exif': statusText = `Четене на EXIF: ${photoId}… (${current}/${total})`; break;
+                case 'analyzing': statusText = `AI анализ на ${photoId}… (${current}/${total})`; break;
+                case 'resolving': statusText = `Обработка на резултат: ${photoId}… (${current}/${total})`; break;
+                case 'done': statusText = `Готово: ${photoId} (${current}/${total})`; break;
+                case 'error': statusText = `Грешка при ${photoId}: ${statusInfo.error}`; break;
+                case 'assigning': statusText = 'Разпределение на снимките по стъпки…'; break;
+                case 'checking-chronology': statusText = 'Проверка на хронологията…'; break;
+                default: statusText = `Обработка ${current}/${total}…`;
+              }
+            
+              const throttleStatus = throttle.getStatus();
+              const etaMs = throttleStatus.estimatedTotalTime?.(total - current) ?? 0;
+              const etaMin = Math.floor(etaMs / 60000);
+              const etaSec = Math.round((etaMs % 60000) / 1000);
+              const etaStr = etaMin > 0 ? ` ~${etaMin} мин ${etaSec} сек` : ` ~${etaSec} сек`;
+            
+              ui.updateProcessProgress({
+                current,
+                total,
+                status: statusText + etaStr,
+                photoId
+              });
+
+              // Update quota hint
+              const quotaEl = document.getElementById('ai-sort-quota-hint');
+              if (quotaEl) {
+                const remaining = throttleStatus.remainingToday;
+                quotaEl.textContent = `Оставащи дневно: ${remaining}/${throttleStatus.dailyLimit}`;
+                quotaEl.className = remaining < 50 ? 'form-hint warning' : 'form-hint';
+              }
+            },
+            onError: (photoId, error) => {
+              console.error(`[handleAiSort] Photo ${photoId} error:`, error);
+              ui.addProcessResult?.(photoId, false, error.message);
+            },
+            signal: new AbortSignal(),
+            forceReanalyze,
+            confidenceThreshold: threshold
+          });
+
+          // Show report
+          ui.showAiReportModal(result.report);
+          ui.showToast(`AI сортиране завършено: ${result.report.summary.assigned} присвоени, ${result.report.summary.irrelevant} нерелевантни`, { type: 'success' });
+
+          // Refresh gallery to show badges
+          await refreshGallery();
+
+        } catch (error) {
+          console.error('[handleAiSort] Error:', error);
+          ui.showToast(`Грешка при AI сортиране: ${error.message}`, { type: 'error' });
+        } finally {
+          ui.hideProcessModal();
+          setState({ isProcessing: false });
+        }
+      },
+      onCancel: async (reason) => {
+            if (reason === 'clear-gallery') {
+              // Clear all photos
+              await storage.clearPhotos();
+              await refreshGallery();
+              ui.showToast('Галерията е изчистена.', { type: 'info' });
+            } else {
+              ui.showToast('AI сортиране е отменено.', { type: 'info' });
+            }
+          }
+    });
+  }
+
+  /**
+   * Save enrichment configuration to category.
+   */
 async function saveCategoryEnrichment(categoryId, enrichment) {
   const { categories } = getState();
   const categoryIndex = categories.findIndex(c => c.id === categoryId);
@@ -1409,7 +1572,8 @@ function wireEvents() {
   addClickListener(refs['btn-export-categories'], () => { console.log('🟢 [btn] Export Categories clicked'); handleExportCategories(); });
   addClickListener(refs['btn-import-categories'], () => { console.log('🟢 [btn] Import Categories clicked'); handleImportCategories(); });
   addClickListener(refs['btn-process-category-step'], () => { console.log('🟢 [btn] Process Category from Step clicked'); handleProcessCategoryFromStep(); });
-  addClickListener(refs['btn-add-step'], () => { console.log('🟢 [btn] Add Step clicked'); handleAddStep(); });
+    addClickListener(refs['btn-ai-sort'], () => { console.log('🟢 [btn] AI Sort clicked'); handleAiSort(); });
+    addClickListener(refs['btn-add-step'], () => { console.log('🟢 [btn] Add Step clicked'); handleAddStep(); });
   addClickListener(refs['btn-delete-step'], () => { console.log('🟢 [btn] Delete Step clicked'); handleDeleteStep(); });
   addClickListener(refs['btn-back-category'], () => { console.log('🟢 [btn] Back to Category clicked'); handleNavClick('category'); });
   addClickListener(refs['btn-download-all'], () => { console.log('🟢 [btn] Download All clicked'); handleDownloadAll(); });
@@ -1539,7 +1703,11 @@ function renderAll() {
     });
   }
   const processBtn = refs['btn-process-selected'];
-  if (processBtn) {
-    processBtn.disabled = state.selectedPhotoIds.length === 0 || state.isProcessing;
+    if (processBtn) {
+      processBtn.disabled = state.selectedPhotoIds.length === 0 || state.isProcessing;
+    }
+    const aiSortBtn = refs['btn-ai-sort'];
+    if (aiSortBtn) {
+      aiSortBtn.disabled = state.selectedPhotoIds.length === 0 || state.isProcessing;
+    }
   }
-}

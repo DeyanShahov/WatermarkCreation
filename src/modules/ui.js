@@ -30,7 +30,7 @@ export function createRefs() {
     // Main page quick actions
     'nav-gallery-quick', 'nav-categories-quick',
     // Gallery
-    'gallery-grid', 'gallery-empty', 'gallery-count', 'btn-load-photos', 'btn-load-photos-gallery', 'btn-select-all', 'btn-deselect-all', 'btn-delete-all-photos', 'btn-process-selected',
+      'gallery-grid', 'gallery-empty', 'gallery-count', 'btn-load-photos', 'btn-load-photos-gallery', 'btn-select-all', 'btn-deselect-all', 'btn-delete-all-photos', 'btn-process-selected', 'btn-ai-sort',
     // Category management
     'category-list', 'btn-add-category', 'btn-export-categories', 'btn-import-categories',
     'category-modal', 'category-form',
@@ -1481,6 +1481,499 @@ export async function showEnrichmentModal({ category = null, step = null, onSave
 export function hideEnrichmentModal() {
   const modal = ref('enrichment-modal');
   if (modal) modal.hidden = true;
+}
+
+/* ============================================================================
+   AI Sort Modal
+   ============================================================================ */
+
+/** Show AI sort modal for category selection and configuration. */
+export async function showAiSortModal({ categories, onStart, onCancel } = {}) {
+  const modal = ref('ai-sort-modal');
+  if (!modal) return;
+
+  // Populate category dropdown
+  const select = ref('ai-sort-category');
+  if (select) {
+    select.innerHTML = '<option value="">— Изберете категория —</option>';
+    (categories || []).forEach(cat => {
+      const hasSteps = cat.steps && cat.steps.length > 0;
+      const hasDescriptions = hasSteps && cat.steps.some(s => s.description && s.description.trim());
+      if (hasSteps && hasDescriptions) {
+        const opt = document.createElement('option');
+        opt.value = cat.id;
+        opt.textContent = `${cat.name} (${cat.steps.length} стъпки)`;
+        select.appendChild(opt);
+      }
+    });
+  }
+
+  // Reset form
+  const form = modal.querySelector('form') || modal;
+  if (form) {
+    form.querySelectorAll('input, textarea, select').forEach(el => {
+      if (el.type === 'radio' || el.type === 'checkbox') {
+        el.checked = el.defaultChecked;
+      } else {
+        el.value = el.defaultValue || '';
+      }
+    });
+  }
+
+  // Reset threshold display
+  setValue('ai-sort-threshold', '70');
+  setText(ref('ai-sort-threshold-value'), '70%');
+
+  // Hide steps preview initially
+  show(ref('ai-sort-steps-preview'), false);
+  show(ref('ai-sort-route-badge'), false);
+  setText(ref('ai-sort-quota-hint'), '');
+
+  // Load AI settings (global defaults)
+  await loadAIForm(null);
+
+  // Category change handler
+  const categorySelect = ref('ai-sort-category');
+  if (categorySelect) {
+    // Remove old listener
+    categorySelect.replaceWith(categorySelect.cloneNode(true));
+    const newSelect = ref('ai-sort-category');
+    newSelect.addEventListener('change', async () => {
+      const categoryId = newSelect.value;
+      const stepsPreview = ref('ai-sort-steps-preview');
+      const stepsList = ref('ai-sort-steps-list');
+      
+      if (categoryId && stepsList) {
+        const cat = (categories || []).find(c => c.id === categoryId);
+        if (cat && cat.steps) {
+          stepsList.innerHTML = cat.steps.map(s => 
+            `<li>${s.name} ${s.description ? `<span class="step-desc">${s.description}</span>` : ''}</li>`
+          ).join('');
+          show(stepsPreview, true);
+        }
+      } else {
+        show(stepsPreview, false);
+      }
+
+      // Load AI settings for this category
+      if (categoryId) {
+        await loadAIForm(categoryId);
+      }
+    });
+  }
+
+  // Threshold slider
+  const thresholdInput = ref('ai-sort-threshold');
+  const thresholdOutput = ref('ai-sort-threshold-value');
+  if (thresholdInput && thresholdOutput) {
+    thresholdInput.replaceWith(thresholdInput.cloneNode(true));
+    const newInput = ref('ai-sort-threshold');
+    newInput.addEventListener('input', () => {
+      thresholdOutput.value = newInput.value + '%';
+    });
+  }
+
+  // Clear gallery link
+  const clearLink = ref('ai-sort-clear-gallery');
+  if (clearLink) {
+    clearLink.replaceWith(clearLink.cloneNode(true));
+    const newLink = ref('ai-sort-clear-gallery');
+    newLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (confirm('Сигурни ли сте, че искате да изтриете ВСИЧКИ снимки от галерията?')) {
+        onCancel?.('clear-gallery');
+      }
+    });
+  }
+
+  // Event listeners for buttons
+  const cancelBtn = ref('btn-cancel-ai-sort');
+  const startBtn = ref('btn-start-ai-sort');
+  const closeBtn = modal.querySelector('.modal__close');
+
+  // Clone to remove old listeners
+  [cancelBtn, startBtn, closeBtn].forEach(btn => {
+    if (btn) btn.replaceWith(btn.cloneNode(true));
+  });
+
+  const newCancelBtn = ref('btn-cancel-ai-sort');
+  const newStartBtn = ref('btn-start-ai-sort');
+  const newCloseBtn = modal.querySelector('.modal__close');
+
+  const close = () => {
+    hideAiSortModal();
+    onCancel?.();
+  };
+
+  newCloseBtn?.addEventListener('click', close);
+  newCancelBtn?.addEventListener('click', close);
+
+  newStartBtn?.addEventListener('click', () => {
+    const categoryId = ref('ai-sort-category')?.value;
+    if (!categoryId) {
+      showToast('Моля, изберете категория.', { type: 'error' });
+      return;
+    }
+    const cat = (categories || []).find(c => c.id === categoryId);
+    if (!cat || !cat.steps || cat.steps.length === 0) {
+      showToast('Избраната категория няма стъпки.', { type: 'error' });
+      return;
+    }
+    if (!cat.steps.some(s => s.description && s.description.trim())) {
+      showToast('Няма стъпки с попълнено „Описание“. AI няма с какво да сравни.', { type: 'error' });
+      return;
+    }
+
+    const settings = {
+      categoryId,
+      endpoint: getValue('ai-sort-endpoint') || undefined,
+      model: getValue('ai-sort-model') || undefined,
+      apiKey: getValue('ai-sort-api-key') || undefined,
+      threshold: parseInt(getValue('ai-sort-threshold') || '70', 10),
+      forceReanalyze: ref('ai-sort-force')?.checked ?? false
+    };
+
+    hideAiSortModal();
+    onStart?.(settings);
+  });
+
+  // Close on backdrop
+  const backdrop = modal.querySelector('.modal__backdrop');
+  backdrop?.addEventListener('click', close);
+
+  // Close on Escape
+  const escapeHandler = (e) => {
+    if (e.key === 'Escape' && !modal.hidden) {
+      close();
+      document.removeEventListener('keydown', escapeHandler);
+    }
+  };
+  document.addEventListener('keydown', escapeHandler);
+
+  modal.hidden = false;
+  focus('ai-sort-category');
+}
+
+/** Hide AI sort modal. */
+export function hideAiSortModal() {
+  const modal = ref('ai-sort-modal');
+  if (modal) modal.hidden = true;
+}
+
+/* ============================================================================
+   AI Report Modal
+   ============================================================================ */
+
+/** Show AI report modal with sorting results. */
+export function showAiReportModal(report) {
+  const modal = ref('ai-report-modal');
+  if (!modal) return;
+
+  // Summary
+  setText(ref('ai-report-category'), report.summary?.categoryName ?? '—');
+  setText(ref('ai-report-total'), report.summary?.totalPhotos ?? 0);
+  setText(ref('ai-report-assigned'), report.summary?.assigned ?? 0);
+  setText(ref('ai-report-irrelevant'), report.summary?.irrelevant ?? 0);
+  setText(ref('ai-report-other-site'), report.summary?.possibleOtherSite ?? 0);
+  setText(ref('ai-report-errors'), report.summary?.errors ?? 0);
+  setText(ref('ai-report-model'), report.summary?.model ?? '—');
+  setText(ref('ai-report-route'), report.summary?.route === 'direct' ? '🔑 Директно' : '🌐 Netlify proxy');
+  
+  const elapsedMs = report.summary?.elapsedMs ?? 0;
+  const elapsedMin = Math.floor(elapsedMs / 60000);
+  const elapsedSec = Math.round((elapsedMs % 60000) / 1000);
+  setText(ref('ai-report-elapsed'), elapsedMin > 0 ? `${elapsedMin} мин ${elapsedSec} сек` : `${elapsedSec} сек`);
+  
+  setText(ref('ai-report-cache-rate'), report.summary?.cacheHitRate !== undefined ? `${report.summary.cacheHitRate}%` : '—');
+  setText(ref('ai-report-warnings'), report.summary?.warningsTotal ?? 0);
+  setText(ref('ai-report-anomalies'), report.summary?.interStepAnomalies ?? 0);
+
+  // Photo details
+  const photosList = ref('ai-report-photos-list');
+  if (photosList) {
+    photosList.innerHTML = '';
+    (report.photoDetails || []).forEach((photo, idx) => {
+      const card = document.createElement('div');
+      card.className = 'photo-report-card';
+      
+      const statusClass = photo.status === 'assigned' ? 'badge-assigned' :
+                          photo.status === 'irrelevant' ? 'badge-irrelevant' :
+                          photo.status === 'possible-other-site' ? 'badge-other-site' :
+                          'badge-error';
+      
+      const statusLabel = photo.status === 'assigned' ? 'Присвоена' :
+                          photo.status === 'irrelevant' ? 'Нерелевантна' :
+                          photo.status === 'possible-other-site' ? 'Възможен друг обект' :
+                          'Грешка';
+
+      let detailsHtml = '';
+      if (photo.status === 'assigned') {
+        detailsHtml = `
+          <div class="photo-report-detail">
+            <span class="photo-report-detail-label">Стъпка</span>
+            <span>${photo.stepName || '—'}</span>
+          </div>
+          <div class="photo-report-detail">
+            <span class="photo-report-detail-label">Увереност</span>
+            <span>${photo.confidence}%</span>
+          </div>
+          <div class="photo-report-detail">
+            <span class="photo-report-detail-label">Вердикт</span>
+            <span>${photo.verdict}</span>
+          </div>
+        `;
+      } else if (photo.status === 'possible-other-site') {
+        detailsHtml = `
+          <div class="photo-report-detail">
+            <span class="photo-report-detail-label">Адрес на снимката</span>
+            <span>${photo.addressCheck?.watermarkAddress || '—'}</span>
+          </div>
+          <div class="photo-report-detail">
+            <span class="photo-report-detail-label">Адрес на категорията</span>
+            <span>${photo.addressCheck?.categoryAddress || '—'}</span>
+          </div>
+        `;
+      } else if (photo.status === 'irrelevant') {
+        detailsHtml = `
+          <div class="photo-report-detail">
+            <span class="photo-report-detail-label">Причина</span>
+            <span>${photo.reason || 'Няма съвпадение под прага'}</span>
+          </div>
+        `;
+      } else {
+        detailsHtml = `
+          <div class="photo-report-detail">
+            <span class="photo-report-detail-label">Грешка</span>
+            <span>${photo.error || 'Неизвестна грешка'}</span>
+          </div>
+        `;
+      }
+
+      // Add watermark info
+      detailsHtml += `
+        <div class="photo-report-detail">
+          <span class="photo-report-detail-label">Воден знак</span>
+          <span>${photo.watermark?.present ? 'Да' : 'Не'}</span>
+        </div>
+        <div class="photo-report-detail">
+          <span class="photo-report-detail-label">Ефективно време</span>
+          <span>${photo.effectiveDateTime ? new Date(photo.effectiveDateTime).toLocaleString() : 'Няма'} (${photo.effectiveDateTimeSource || 'none'})</span>
+        </div>
+      `;
+
+      // Warnings
+      let warningsHtml = '';
+      if (photo.warnings && photo.warnings.length > 0) {
+        warningsHtml = `
+          <div class="photo-report-warnings">
+            <strong>⚠️ Предупреждения:</strong>
+            <ul>${photo.warnings.map(w => `<li>${w}</li>`).join('')}</ul>
+          </div>
+        `;
+      }
+
+      card.innerHTML = `
+        <div class="photo-report-header">
+          <span class="photo-report-filename">${photo.filename || `Снимка ${idx + 1}`}</span>
+          <span class="photo-report-status ${statusClass}">${statusLabel}</span>
+        </div>
+        <div class="photo-report-details">
+          ${detailsHtml}
+        </div>
+        ${warningsHtml}
+      `;
+      photosList.appendChild(card);
+    });
+  }
+
+  // Inter-step anomalies
+  const anomaliesSection = ref('ai-report-anomalies-section');
+  const anomaliesList = ref('ai-report-anomalies-list');
+  if (anomaliesList) {
+    anomaliesList.innerHTML = '';
+    (report.interStepAnomalies || []).forEach(anomaly => {
+      const card = document.createElement('div');
+      card.className = `anomaly-card ${anomaly.severity === 'high' ? 'high' : ''}`;
+      
+      const latePhotos = anomaly.latePhotos?.map(id => `<span class="anomaly-photo">${id}</span>`).join('') || '';
+      const earlyPhotos = anomaly.earlyPhotos?.map(id => `<span class="anomaly-photo">${id}</span>`).join('') || '';
+      
+      card.innerHTML = `
+        <div class="anomaly-header">
+          <div class="anomaly-steps">
+            <span class="anomaly-step">${anomaly.stepA?.name}</span>
+            <span class="anomaly-arrow">→</span>
+            <span class="anomaly-step">${anomaly.stepB?.name}</span>
+          </div>
+        </div>
+        <p class="anomaly-message">${anomaly.message}</p>
+        ${latePhotos || earlyPhotos ? `
+          <div class="anomaly-photos">
+            ${latePhotos ? `<strong>Късни в ${anomaly.stepA?.name}:</strong> ${latePhotos}` : ''}
+            ${earlyPhotos ? `<strong>Рани в ${anomaly.stepB?.name}:</strong> ${earlyPhotos}` : ''}
+          </div>
+        ` : ''}
+      `;
+      anomaliesList.appendChild(card);
+    });
+    
+    show(anomaliesSection, (report.interStepAnomalies?.length ?? 0) > 0);
+  }
+
+  // Export button
+  const exportBtn = ref('btn-export-ai-report');
+  if (exportBtn) {
+    exportBtn.replaceWith(exportBtn.cloneNode(true));
+    const newExportBtn = ref('btn-export-ai-report');
+    newExportBtn?.addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ai-sort-report-${report.summary?.categoryId ?? 'report'}-${Date.now()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Докладът е експортиран като JSON.', { type: 'success' });
+    });
+  }
+
+  // Close button
+  const closeBtn = ref('btn-close-ai-report');
+  const modalCloseBtn = modal.querySelector('.modal__close');
+  [closeBtn, modalCloseBtn].forEach(btn => {
+    if (btn) btn.replaceWith(btn.cloneNode(true));
+  });
+  const newCloseBtn = ref('btn-close-ai-report');
+  const newModalCloseBtn = modal.querySelector('.modal__close');
+  
+  const close = () => hideAiReportModal();
+  newCloseBtn?.addEventListener('click', close);
+  newModalCloseBtn?.addEventListener('click', close);
+
+  // Backdrop
+  const backdrop = modal.querySelector('.modal__backdrop');
+  backdrop?.addEventListener('click', close);
+
+  // Escape
+  const escapeHandler = (e) => {
+    if (e.key === 'Escape' && !modal.hidden) {
+      close();
+      document.removeEventListener('keydown', escapeHandler);
+    }
+  };
+  document.addEventListener('keydown', escapeHandler);
+
+  modal.hidden = false;
+}
+
+/** Hide AI report modal. */
+export function hideAiReportModal() {
+  const modal = ref('ai-report-modal');
+  if (modal) modal.hidden = true;
+}
+
+/* ============================================================================
+   Gallery Badges for AI Status
+   ============================================================================ */
+
+/**
+ * Get badge HTML for photo based on aiAnalysis status.
+ */
+export function getAiStatusBadge(photo) {
+  const analysis = photo.aiAnalysis;
+  if (!analysis) return '';
+  
+  switch (analysis.status) {
+    case 'assigned':
+      const pos = photo.position ? `#${photo.position}` : '';
+      return `<span class="badge badge-ai-assigned">AI ✓ ${pos}</span>`;
+    case 'irrelevant':
+      return `<span class="badge badge-ai-irrelevant">нерелевантна</span>`;
+    case 'possible-other-site':
+      return `<span class="badge badge-ai-other-site">възможен друг обект</span>`;
+    case 'error':
+      return `<span class="badge badge-ai-error">AI грешка</span>`;
+    default:
+      return '';
+  }
+}
+
+/**
+ * Render AI analysis panel in image preview modal.
+ */
+export function renderAiAnalysisPanel(photo) {
+  const analysis = photo.aiAnalysis;
+  if (!analysis) return '<p class="hint">Няма AI анализ за тази снимка.</p>';
+
+  let html = `
+    <div class="ai-analysis-panel">
+      <h4>🤖 AI Анализ</h4>
+      <dl class="ai-analysis-grid">
+        <dt>Статус:</dt>
+        <dd><span class="badge badge-${analysis.status === 'assigned' ? 'ai-assigned' : 
+                                              analysis.status === 'irrelevant' ? 'ai-irrelevant' : 
+                                              analysis.status === 'possible-other-site' ? 'ai-other-site' : 'ai-error'}">
+          ${analysis.status === 'assigned' ? 'Присвоена' :
+            analysis.status === 'irrelevant' ? 'Нерелевантна' :
+            analysis.status === 'possible-other-site' ? 'Възможен друг обект' : 'Грешка'}
+          </span></dd>
+  `;
+
+  if (analysis.status === 'assigned') {
+    html += `
+        <dt>Стъпка:</dt>
+        <dd>${analysis.bestStepId || '—'}</dd>
+        <dt>Увереност:</dt>
+        <dd>${analysis.stepMatches.find(m => m.stepId === analysis.bestStepId)?.confidence ?? 0}%</dd>
+        <dt>Вердикт:</dt>
+        <dd>${analysis.stepMatches.find(m => m.stepId === analysis.bestStepId)?.verdict ?? '—'}</dd>
+    `;
+  }
+
+  html += `
+        <dt>Воден знак:</dt>
+        <dd>${analysis.watermark?.present ? 'Да' : 'Не'}</dd>
+        <dt>Суровият текст:</dt>
+        <dd><code>${analysis.watermark?.rawText || '—'}</code></dd>
+        <dt>Дата (воден знак):</dt>
+        <dd>${analysis.watermark?.date || '—'}</dd>
+        <dt>Време (воден знак):</dt>
+        <dd>${analysis.watermark?.time || '—'}</dd>
+        <dt>Град:</dt>
+        <dd>${analysis.watermark?.city || '—'}</dd>
+        <dt>Адрес (воден знак):</dt>
+        <dd>${analysis.watermark?.address || '—'}</dd>
+        <dt>EXIF дата/час:</dt>
+        <dd>${analysis.exifCrossCheck?.exifDateTime || '—'}</dd>
+        <dt>Ефективно време:</dt>
+        <dd>${analysis.effectiveDateTime ? new Date(analysis.effectiveDateTime).toLocaleString() : 'Няма'} 
+            (източник: ${analysis.effectiveDateTimeSource || 'none'})</dd>
+        <dt>EXIF проверка:</dt>
+        <dd>${analysis.exifCrossCheck?.note || '—'}</dd>
+        <dt>Описание на сцената:</dt>
+        <dd>${analysis.content?.sceneDescription || '—'}</dd>
+        <dt>Открити елементи:</dt>
+        <dd>${analysis.content?.detectedElements?.join(', ') || '—'}</dd>
+        <dt>Адресна проверка:</dt>
+        <dd>${analysis.addressCheck?.verdict || '—'} — ${analysis.addressCheck?.note || '—'}</dd>
+      </dl>
+  `;
+
+  if (analysis.warnings && analysis.warnings.length > 0) {
+    html += `
+      <div class="ai-analysis-warnings">
+        <strong>⚠️ Предупреждения:</strong>
+        <ul>${analysis.warnings.map(w => `<li>${w}</li>`).join('')}</ul>
+      </div>
+    `;
+  }
+
+  if (analysis.error) {
+    html += `<p class="error">Грешка: ${analysis.error}</p>`;
+  }
+
+  html += '</div>';
+  return html;
 }
 
 /** Reset enrichment form to defaults. */

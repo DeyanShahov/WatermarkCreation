@@ -115,9 +115,12 @@
                 <span class="btn__icon">🗑</span> Изтрии всички
               </button>
               <button id="btn-process-selected" class="btn btn--success" disabled>
-                Обработи избраните
-              </button>
-            </div>
+                              Обработи избраните
+                            </button>
+                            <button id="btn-ai-sort" class="btn btn--info" disabled title="AI сортиране на снимките по стъпки">
+                              <span class="btn__icon">🤖</span> AI сортиране
+                            </button>
+                          </div>
           </header>
 
           <p id="gallery-empty" class="hint" hidden>
@@ -903,11 +906,150 @@
             <button type="button" id="btn-process-enrichment" class="btn btn--success">⚙ Обработи категория с тези настройки</button>
           </footer>
         </div>
-      </div>
-    </div>
-  </div>
+              </div>
+            </div>
+          </div>
 
-      <!-- Toast container -->
+              <!-- AI Sort Modal -->
+              <div id="ai-sort-modal" class="modal modal--large" hidden role="dialog" aria-modal="true" aria-labelledby="ai-sort-title">
+                <div class="modal__backdrop" tabindex="-1"></div>
+                <div class="modal__content">
+                  <header class="modal__header">
+                    <h2 id="ai-sort-title">🤖 AI сортиране на снимки</h2>
+                    <button class="modal__close" aria-label="Затвори">✕</button>
+                  </header>
+                  <div class="modal__body">
+                    <!-- Category Selection -->
+                    <fieldset>
+                      <legend>Избор на категория за сортиране</legend>
+                      <div class="form-field">
+                        <label for="ai-sort-category">Категория *</label>
+                        <select id="ai-sort-category" name="category" required>
+                          <option value="">— Изберете категория —</option>
+                        </select>
+                      </div>
+                      <div id="ai-sort-steps-preview" class="steps-preview" hidden>
+                        <h4>Стъпки в избраната категория:</h4>
+                        <ul id="ai-sort-steps-list" class="steps-list"></ul>
+                      </div>
+                      <p class="form-hint">Всяка стъпка трябва да има попълнено „Описание“ (очаквано съдържание), за да може AI да сравнява.</p>
+                    </fieldset>
+
+                    <!-- AI Settings -->
+                    <fieldset>
+                      <legend>AI Настройки</legend>
+                      <div id="ai-sort-route-badge" class="route-badge" hidden></div>
+                      <div class="form-field">
+                        <label for="ai-sort-endpoint">API Endpoint</label>
+                        <input type="url" id="ai-sort-endpoint" name="endpoint" placeholder="https://api.groq.com/openai/v1/chat/completions" />
+                      </div>
+                      <div class="form-field">
+                        <label for="ai-sort-model">Модел</label>
+                        <input type="text" id="ai-sort-model" name="model" placeholder="qwen/qwen3.8-27b" />
+                      </div>
+                      <div class="form-field">
+                        <label for="ai-sort-api-key">API Key (опционално – за директни извиквания)</label>
+                        <div class="input-with-toggle">
+                          <input type="password" id="ai-sort-api-key" name="apiKey" placeholder="Въведете Groq API Key за директни извиквания..." autocomplete="off" />
+                          <button type="button" class="btn-toggle-password" aria-label="Покажи/скрий API Key" onclick="togglePasswordVisibility('ai-sort-api-key', this)">👁</button>
+                        </div>
+                        <p class="form-hint">Ключът се запазва само в този браузер (IndexedDB). Не се изпраща на сървъра. Ако е празен – се ползва Netlify Function с ключ от Environment Variables.</p>
+                      </div>
+                    </fieldset>
+
+                    <!-- Processing Options -->
+                    <fieldset>
+                      <legend>Опции за обработка</legend>
+                      <div class="form-row">
+                        <div class="form-field">
+                          <label for="ai-sort-threshold">Праг на увереност (%)</label>
+                          <input type="range" id="ai-sort-threshold" name="threshold" min="0" max="100" value="70" />
+                          <output id="ai-sort-threshold-value" for="ai-sort-threshold">70%</output>
+                        </div>
+                      </div>
+                      <label class="setting-row">
+                        <input type="checkbox" id="ai-sort-force" name="forceReanalyze" />
+                        <span class="setting-label">Force re-analysis (игнорира кеша)</span>
+                      </label>
+                      <p class="form-hint" id="ai-sort-quota-hint"></p>
+                    </fieldset>
+
+                    <!-- Hint -->
+                    <div class="form-hint warning">
+                      <strong>Препоръчително:</strong> снимките в галерията трябва да са от <strong>един обект</strong>. 
+                      Ако са смесени обекти, резултатът ще е по-лош. 
+                      <a href="#" id="ai-sort-clear-gallery">Изчисти галерията</a> преди старт (ако е нужно).
+                    </div>
+                  </div>
+                  <footer class="modal__footer">
+                    <button type="button" id="btn-cancel-ai-sort" class="btn btn--ghost">Отказ</button>
+                    <button type="button" id="btn-start-ai-sort" class="btn btn--success" disabled>
+                      <span class="btn__icon">▶</span> Стартирай AI анализ
+                    </button>
+                  </footer>
+                </div>
+              </div>
+
+              <!-- AI Report Modal -->
+              <div id="ai-report-modal" class="modal modal--large" hidden role="dialog" aria-modal="true" aria-labelledby="ai-report-title">
+                <div class="modal__backdrop" tabindex="-1"></div>
+                <div class="modal__content" style="max-height: 90vh; overflow-y: auto;">
+                  <header class="modal__header">
+                    <h2 id="ai-report-title">📊 Доклад от AI сортиране</h2>
+                    <button class="modal__close" aria-label="Затвори">✕</button>
+                  </header>
+                  <div class="modal__body">
+                    <!-- Summary -->
+                    <section id="ai-report-summary" class="report-section">
+                      <h3>Обобщение</h3>
+                      <dl class="report-grid">
+                        <dt>Категория:</dt>
+                        <dd id="ai-report-category">—</dd>
+                        <dt>Общо снимки:</dt>
+                        <dd id="ai-report-total">—</dd>
+                        <dt>Присвоени:</dt>
+                        <dd id="ai-report-assigned" class="stat-assigned">—</dd>
+                        <dt>Нерелевантни:</dt>
+                        <dd id="ai-report-irrelevant" class="stat-irrelevant">—</dd>
+                        <dt>Възможен друг обект:</dt>
+                        <dd id="ai-report-other-site" class="stat-other-site">—</dd>
+                        <dt>Грешки:</dt>
+                        <dd id="ai-report-errors" class="stat-error">—</dd>
+                        <dt>Използван модел:</dt>
+                        <dd id="ai-report-model">—</dd>
+                        <dt>Маршрут:</dt>
+                        <dd id="ai-report-route">—</dd>
+                        <dt>Време за обработка:</dt>
+                        <dd id="ai-report-elapsed">—</dd>
+                        <dt>Cache hit rate:</dt>
+                        <dd id="ai-report-cache-rate">—</dd>
+                        <dt>Предупреждения:</dt>
+                        <dd id="ai-report-warnings">—</dd>
+                        <dt>Хронологични аномалии:</dt>
+                        <dd id="ai-report-anomalies">—</dd>
+                      </dl>
+                    </section>
+
+                    <!-- Per-photo details -->
+                    <section id="ai-report-photos" class="report-section">
+                      <h3>Детайли по снимки</h3>
+                      <div id="ai-report-photos-list" class="photos-report-list"></div>
+                    </section>
+
+                    <!-- Inter-step anomalies -->
+                    <section id="ai-report-anomalies-section" class="report-section" hidden>
+                      <h3>⚠️ Хронологични аномалии между стъпки</h3>
+                      <div id="ai-report-anomalies-list" class="anomalies-list"></div>
+                    </section>
+                  </div>
+                  <footer class="modal__footer">
+                    <button type="button" id="btn-export-ai-report" class="btn btn--secondary">📤 Експорт JSON</button>
+                    <button type="button" id="btn-close-ai-report" class="btn btn--primary">Затвори</button>
+                  </footer>
+                </div>
+              </div>
+
+              <!-- Toast container -->
       <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
       <!-- Image Preview Modal -->
