@@ -1311,7 +1311,7 @@ function finishQuickProcessing(results, processedBlobs, total) {
 }
 
 /** Corner badge only - the original quick-marking behaviour. */
-async function applyNumberBadge(photoIds, position, { numberingMode = 'sequential', groupValue = '' } = {}) {
+async function applyNumberBadge(photoIds, position, { numberingMode = 'sequential', groupValue = '', suffix = '' } = {}) {
   const { photos, watermarkSettings } = getState();
   setState({ isProcessing: true });
   ui.showProcessModal();
@@ -1356,6 +1356,7 @@ async function applyNumberBadge(photoIds, position, { numberingMode = 'sequentia
         showDescription: false,
         photoNumber,
         totalPhotos: selectedPhotos.length,
+        cornerBadge: { text: String(photoNumber), suffix, position },
       });
 
       const baseName = makePhotoFilename(new Date(), null, null, 'jpg').replace('.jpg', '');

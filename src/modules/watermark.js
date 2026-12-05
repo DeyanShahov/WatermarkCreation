@@ -347,9 +347,13 @@ export async function withWatermark(blob, options = {}) {
     }
     
     if (numberText) {
-      // If includeStepMessage is enabled and stepMessage exists, append it to the number.
-      const displayText = includeStepMessage && stepMessage ? `${numberText} — ${stepMessage}` : numberText;
-      drawCornerBadge(context, width, height, padding, { text: displayText, position: numberPosition });
+      // Use cornerBadge.suffix if provided (from quick watermark), otherwise fall back to includeStepMessage
+      const suffix = cornerBadge?.suffix ?? (includeStepMessage && stepMessage ? ` — ${stepMessage}` : '');
+      drawCornerBadge(context, width, height, padding, { 
+        text: numberText, 
+        suffix, 
+        position: numberPosition 
+      });
     }
   } else {
     // FULL MODE: Draw panel with all metadata

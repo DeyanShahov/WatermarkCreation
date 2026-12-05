@@ -1084,7 +1084,7 @@ export function showQuickWatermarkModal({
     if (numberingFieldsetEl) numberingFieldsetEl.hidden = !hasNumber;
     if (dataFieldsetEl) dataFieldsetEl.hidden = !hasPanel;
     if (timeAllWrapEl) timeAllWrapEl.hidden = !hasPanel;
-    if (badgeSuffixWrapEl) badgeSuffixWrapEl.hidden = kind !== 'both';
+    if (badgeSuffixWrapEl) badgeSuffixWrapEl.hidden = !(kind === 'both' || (kind === 'number' && numberingMode === 'group'));
     if (groupInputEl) groupInputEl.hidden = numberingMode !== 'group';
     renderCards();
   }
@@ -1101,6 +1101,8 @@ export function showQuickWatermarkModal({
       }
       // Update badges
       updateAllBadges();
+      // Update visibility of suffix field (depends on kind + numberingMode)
+      applyKindVisibility();
     }
   }
 
@@ -1290,7 +1292,7 @@ export function showQuickWatermarkModal({
   applyBtn.onclick = () => {
     modal.hidden = true;
     if (kind === 'number') {
-      onApply?.(selectedIds, getSelectedPosition(), { kind: 'number', numberingMode, groupValue });
+      onApply?.(selectedIds, getSelectedPosition(), { kind: 'number', numberingMode, groupValue, suffix: ref('qw-badge-suffix')?.value.trim() || '' });
       return;
     }
     // Make sure every card's hour is captured, including untouched defaults.
